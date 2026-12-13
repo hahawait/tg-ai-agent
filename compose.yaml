@@ -1,0 +1,31 @@
+services:
+  agent:
+    build: .
+    ports:
+      - "127.0.0.1:${PORT:-8787}:8787"
+    environment:
+      AGENT_MODE: ${AGENT_MODE:-demo}
+      DATA_DIR: /data
+      LANGSMITH_TRACING: 'false'
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b-q4_K_M}
+      MIN_SEND_INTERVAL_SECONDS: ${MIN_SEND_INTERVAL_SECONDS:-60}
+    volumes:
+      - agent-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/state')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local-model]
+    volumes:
+      - models:/root/.ollama
+volumes:
+  agent-data:
+  models:

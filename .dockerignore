@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv
+.git
+data
+__pycache__
+*.session*
+
+.runtime

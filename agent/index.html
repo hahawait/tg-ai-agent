@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Агент для Telegram</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101416; color: #ecf1f0; --accent: #b7f5d0; --line: #33423e; --muted: #a4b8b2; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header, main { width: min(1050px, calc(100% - 36px)); margin: auto; }
+header { padding: 40px 0 25px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+h1 { margin: 0; font-size: clamp(24px, 5vw, 38px); line-height: 1.15; letter-spacing: -.035em; }
+h2 { font-size: 19px; margin: 0 0 15px; }
+main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; padding-bottom: 30px; }
+section { border: 1px solid var(--line); background: #19201f; border-radius: 16px; padding: 22px; align-self: start; }
+#mode { padding: 6px 11px; border: 1px solid var(--line); border-radius: 20px; font-size: 13px; white-space: nowrap; color: var(--muted); }
+p, li { line-height: 1.5; overflow-wrap: anywhere; }
+#status, .muted, small { color: var(--muted); }
+label { display: block; margin: 12px 0; }
+input, textarea, select, button { font: inherit; }
+input:not([type=checkbox]), textarea, select { background: #121817; color: inherit; border: 1px solid #53655e; border-radius: 8px; padding: 9px; }
+input:not([type=checkbox]), textarea { display: block; width: 100%; margin-top: 5px; }
+textarea { min-height: 94px; resize: vertical; }
+button { padding: 8px 13px; color: inherit; background: transparent; border: 1px solid #586c64; border-radius: 8px; cursor: pointer; }
+button.primary { background: var(--accent); color: #13251b; font-weight: 650; border-color: var(--accent); }
+button:disabled, input:disabled, textarea:disabled { opacity: .55; cursor: default; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+a { color: var(--accent); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+#review, #result, #chatForm { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 13px; }
+#chats, #events { padding: 0; margin: 0; list-style: none; }
+#chats li, #events li { padding: 10px 0; border-top: 1px solid var(--line); }
+#chats li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#chats li:first-child, #events li:first-child { border-top: 0; }
+#events small, #chats small { display: block; }
+.source { margin: 10px 0; }
+.source blockquote { margin: 8px 0; padding: 8px 12px; border-left: 2px solid #53655e; white-space: pre-wrap; overflow-wrap: anywhere; }
+#events .reason { margin: 6px 0; }
+#error { color: #ffc0ad; }
+[hidden] { display: none !important; }
+@media (max-width: 700px) { main { grid-template-columns: 1fr; } header { padding-top: 25px; } }
+</style>
+</head>
+<body>
+<header><h1>Агент для Telegram</h1><span id="mode"></span></header>
+<main>
+<section>
+<h2>Проход по чатам</h2>
+<div class="row">
+<label for="limit">Чатов за проход</label>
+<select id="limit"><option>1</option><option>2</option><option selected>3</option></select>
+<button class="primary" id="start" type="button">Go</button>
+</div>
+<p id="status" role="status">Загрузка…</p>
+<p id="error" role="alert" hidden></p>
+<div id="review" hidden>
+<h2 id="destination"></h2>
+<p class="muted" id="target"></p>
+<a id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть в Telegram</a>
+<div id="reviewSource"></div>
+<label for="draft">Действие</label>
+<textarea id="draft" maxlength="500"></textarea>
+<p id="cooldown" class="muted" hidden></p>
+<div class="row">
+<button class="primary" data-review="approve">Отправить</button>
+<button data-review="skip">Пропустить</button>
+<button data-review="stop">Остановить</button>
+</div>
+</div>
+<div id="result" hidden><h2>Итоги прохода</h2><ul id="events"></ul></div>
+</section>
+<section>
+<h2>Разрешённые чаты</h2>
+<ul id="chats"></ul>
+<form id="chatForm" hidden>
+<label>Чат <input name="ref" required placeholder="@username или ID" maxlength="150"></label>
+<label>Название <input name="label" required maxlength="100"></label>
+<label>Сценарий
+<select name="behavior" id="behavior">
+<option value="general">Обычное обсуждение</option>
+<option value="giveaway">Отдам даром · спросить, забрали ли вещь</option>
+</select>
+</label>
+<label id="styleField">Как писать в этом чате <input name="style" placeholder="Например, коротко и на русском" maxlength="400"></label>
+<label><input name="allowed" type="checkbox" required> У меня есть разрешение на обработку контекста этого чата</label>
+<button type="submit">Добавить чат</button>
+</form>
+</section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+let view, pending = false, draftId, waitUntil = 0;
+const reviewButtons = [...document.querySelectorAll('[data-review]')];
+const start = byId('start');
+const draft = byId('draft');
+
+function availability() {
+  const wait = Math.max(0, Math.ceil((waitUntil - Date.now()) / 1000));
+  const waiting = view?.run.status === 'awaiting';
+  const notice = byId('cooldown');
+  notice.hidden = !waiting || !wait;
+  notice.textContent = wait ? 'До следующей отправки ' + wait + ' сек.' : '';
+  start.disabled = pending || waiting || !view?.chats.length;
+  for (const button of reviewButtons) {
+    button.disabled = pending || (button.dataset.review === 'approve' && (wait > 0 || !draft.value.trim()));
+  }
+  for (const button of byId('chats').querySelectorAll('button')) button.disabled = pending || waiting;
+  byId('chatForm').querySelector('button').disabled = pending || waiting;
+}
+
+function sourceDetails(item, open = false) {
+  const details = document.createElement('details');
+  details.className = 'source';
+  details.open = open;
+  const title = document.createElement('summary');
+  title.textContent = 'Что прочитал агент';
+  details.append(title);
+  if (item.post_excerpt) {
+    const excerpt = document.createElement('blockquote');
+    excerpt.textContent = item.post_excerpt;
+    details.append(excerpt);
+  }
+  if (item.source_url) {
+    const url = document.createElement('a');
+    url.href = item.source_url;
+    url.target = '_blank';
+    url.rel = 'noopener noreferrer';
+    url.textContent = 'Открыть исходный пост';
+    details.append(url);
+  }
+  return details;
+}
+
+function render(data) {
+  view = data;
+  waitUntil = Date.now() + data.cooldown * 1000;
+  const {run, mode, chats} = data;
+  byId('mode').textContent = mode === 'demo' ? 'Демо' : 'Личный аккаунт';
+  byId('status').textContent = {
+    idle: mode === 'demo' ? 'В демо действия моделируются.' : 'Готов к запуску.',
+    awaiting: 'Чат ' + run.visited + ' из ' + run.limit + ' · ждёт решения',
+    complete: 'Проход завершён · просмотрено ' + run.visited,
+    interrupted: 'Предыдущий проход прервался. Перед новым запуском проверь последние действия в Telegram.'
+  }[run.status];
+  byId('review').hidden = !run.draft;
+  if (run.draft) {
+    const item = run.draft;
+    byId('destination').textContent = item.chat;
+    const targetLabel = item.as_comment ? 'Комментарий к посту ' :
+      item.kind === 'react' ? 'Реакция на сообщение ' : 'Ответ на сообщение ';
+    byId('target').textContent = targetLabel + item.message_id;
+    if (item.id !== draftId) draft.value = item.text;
+    draftId = item.id;
+    byId('reviewSource').replaceChildren(...(
+      item.post_excerpt || item.source_url ? [sourceDetails(item, true)] : []
+    ));
+    draft.readOnly = item.kind === 'react';
+    const link = byId('link');
+    link.hidden = !item.url;
+    if (item.url) link.href = item.url;
+    else link.removeAttribute('href');
+  }
+  byId('result').hidden = !run.events.length;
+  byId('events').replaceChildren(...run.events.map(event => {
+    const entry = document.createElement('li');
+    const status = document.createElement('small');
+    status.textContent = event.status;
+    entry.append(event.chat, status);
+    if (event.reason) {
+      const reason = document.createElement('p');
+      reason.className = 'reason';
+      reason.textContent = event.reason;
+      entry.append(reason);
+    }
+    if (event.published_url) {
+      const published = document.createElement('a');
+      published.href = event.published_url;
+      published.target = '_blank';
+      published.rel = 'noopener noreferrer';
+      published.textContent = 'Открыть отправленное сообщение';
+      entry.append(published);
+    }
+    if (event.post_excerpt || event.source_url) entry.append(sourceDetails(event, true));
+    return entry;
+  }));
+  byId('chatForm').hidden = mode === 'demo';
+  byId('chats').replaceChildren(...chats.map(chat => {
+    const entry = document.createElement('li');
+    const label = document.createElement('div');
+    const ref = document.createElement('small');
+    ref.textContent = mode === 'demo' ? '' : chat.ref +
+      (chat.behavior === 'giveaway' ? ' · Отдам даром' : '');
+    label.append(chat.label, ref);
+    entry.append(label);
+    if (mode === 'live') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Убрать';
+      button.setAttribute('aria-label', 'Убрать чат ' + chat.label);
+      button.addEventListener('click', () => request('/api/chats/' + chat.id, 'DELETE'));
+      entry.append(button);
+    }
+    return entry;
+  }));
+  availability();
+}
+
+async function request(path, method = 'GET', body) {
+  if (pending) return false;
+  const error = byId('error');
+  error.hidden = true;
+  pending = true;
+  availability();
+  try {
+    const response = await fetch(path, {
+      method,
+      headers: body ? {'Content-Type': 'application/json'} : {},
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Ошибка ' + response.status);
+    render(data);
+    return true;
+  } catch (issue) {
+    error.textContent = issue.message;
+    error.hidden = false;
+    return false;
+  } finally {
+    pending = false;
+    availability();
+  }
+}
+
+start.addEventListener('click', () => request('/api/run', 'POST', {limit: Number(byId('limit').value)}));
+draft.addEventListener('input', availability);
+for (const button of reviewButtons) {
+  button.addEventListener('click', () => request('/api/review', 'POST', {
+    id: draftId, action: button.dataset.review, text: draft.value
+  }));
+}
+function showStyleField() {
+  byId('styleField').hidden = byId('behavior').value === 'giveaway';
+}
+byId('behavior').addEventListener('change', showStyleField);
+byId('chatForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.target));
+  data.allowed = data.allowed === 'on';
+  if (await request('/api/chats', 'POST', data)) {
+    event.target.reset();
+    showStyleField();
+  }
+});
+setInterval(availability, 1000);
+request('/api/state');
+</script>
+</body>
+</html>
